@@ -1,8 +1,13 @@
 # gost-Android
 
-本地二次开发版：见 [按配置查看日志、编译、迁移与验证说明](DEVELOPMENT-ZH.md)。
-A gost client for Android  
-一个Android的gost客户端
+## 项目来源
+
+本仓库 [WZHNKSA/gost-android](https://github.com/WZHNKSA/gost-android) 是基于原始 Android 客户端 [wuzhengmao/gost-android](https://github.com/wuzhengmao/gost-android) 的**二次开发版本**，不是原项目的官方发布版。感谢原作者和贡献者。客户端调用的 GOST 内核来自独立项目 [go-gost/gost](https://github.com/go-gost/gost)。
+
+本次修改集中在 Android 客户端：按启动配置查看日志，限制控制台缓存和刷新频率，按需读取文件日志，并支持手动构建 Debug APK。没有替换 GOST 内核。
+
+- **获取测试 APK：**进入本仓库 **Actions → Debug APK → Run workflow**。构建成功后，在该次运行的 **Artifacts** 中下载 `gost-debug-apks`。
+- **本地编译与配置迁移：**见[二次开发说明](DEVELOPMENT-ZH.md)。
 
 简体中文 | [English](README_en.md)
 
