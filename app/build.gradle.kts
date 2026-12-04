@@ -1,4 +1,3 @@
-import java.io.FileInputStream
 import java.util.Properties
 
 plugins {
@@ -9,8 +8,9 @@ plugins {
 }
 
 val keystorePropertiesFile = rootProject.file("keystore.properties")
-val keystoreProperties = Properties()
-keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.isFile) keystorePropertiesFile.inputStream().use { load(it) }
+}
 
 android {
     androidResources {
@@ -24,15 +24,15 @@ android {
 
     signingConfigs {
         create("keystore") {
-            keyAlias = System.getenv("KEY_ALIAS") ?: keystoreProperties["keyAlias"] as String
-            keyPassword =
-                System.getenv("KEY_PASSWORD") ?: keystoreProperties["keyPassword"] as String
-            storeFile =
-                if (System.getenv("STORE_FILE") != null && System.getenv("STORE_FILE") != "") file("../keystore.jks") else file(
-                    keystoreProperties["storeFile"] as String
-                )
-            storePassword =
-                System.getenv("STORE_PASSWORD") ?: keystoreProperties["storePassword"] as String
+            keyAlias = System.getenv("KEY_ALIAS") ?: keystoreProperties.getProperty("keyAlias")
+            keyPassword = System.getenv("KEY_PASSWORD") ?: keystoreProperties.getProperty("keyPassword")
+            storePassword = System.getenv("STORE_PASSWORD") ?: keystoreProperties.getProperty("storePassword")
+            // The release workflow decodes STORE_FILE into the repository root.
+            storeFile = if (!System.getenv("STORE_FILE").isNullOrEmpty()) {
+                rootProject.file("keystore.jks")
+            } else {
+                keystoreProperties.getProperty("storeFile")?.takeIf { it.isNotBlank() }?.let { file(it) }
+            }
         }
     }
 
@@ -47,8 +47,6 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         setProperty("archivesBaseName", "gost")
-
-        signingConfig = signingConfigs.getByName("keystore")
 
         buildConfigField("String", "GostVersion", "\"3.0.0\"")
         buildConfigField("String", "GostFileName", "\"libgost.so\"")
@@ -70,7 +68,7 @@ android {
             signingConfig = signingConfigs.getByName("keystore")
         }
         getByName("debug") {
-            signingConfig = signingConfigs.getByName("keystore")
+            applicationIdSuffix = ".local"
         }
     }
     compileOptions {
@@ -94,6 +92,18 @@ android {
         }
     }
     namespace = "org.mingy.gost"
+}
+
+// An incomplete signing config may otherwise produce an unsigned release APK.
+val releaseSigning = android.signingConfigs.getByName("keystore")
+if (releaseSigning.storeFile == null || releaseSigning.storePassword.isNullOrBlank() ||
+    releaseSigning.keyAlias.isNullOrBlank() || releaseSigning.keyPassword.isNullOrBlank()
+) {
+    tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+        doFirst {
+            throw GradleException("Release signing is incomplete. Configure keystore.properties or the release signing environment variables.")
+        }
+    }
 }
 
 dependencies {

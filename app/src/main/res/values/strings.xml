@@ -22,4 +22,17 @@
     <string name="rename">Rename</string>
     <string name="confirm">Confirm</string>
     <string name="dismiss">Dismiss</string>
+    <string name="log_back">Back</string>
+    <string name="config_log">View log</string>
+    <string name="log_hint">Console only · newest first. Pause to read; file logs are separate.</string>
+    <string name="log_resume">Resume</string>
+    <string name="log_pause">Pause</string>
+    <string name="log_export">Export</string>
+    <string name="log_saved">Snapshot saved</string>
+    <string name="log_save_failed">Snapshot could not be saved. Please export again.</string>
+    <string name="console_source">Console</string>
+    <string name="file_source">Log file</string>
+    <string name="log_file_hint">Current JSON log file only · last 64 KiB. Tap Refresh to reload.</string>
+    <string name="log_refresh">Refresh</string>
+    <string name="log_file_failed">Could not read file.</string>
 </resources>

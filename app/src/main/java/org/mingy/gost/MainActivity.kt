@@ -1,5 +1,19 @@
 package org.mingy.gost
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.style.TextOverflow
+import android.widget.Toast
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -11,30 +25,19 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import android.util.Log
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.rememberScrollableState
-import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -47,64 +50,54 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.lifecycleScope
 import org.mingy.gost.ui.theme.GostTheme
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 
+// Keep the user-selected snapshot across rotation, but never put logs in savedInstanceState.
+class PendingLogExport : ViewModel() { var text: String? = null }
+
 class MainActivity : ComponentActivity() {
+    private val pendingExport by lazy { ViewModelProvider(this)[PendingLogExport::class.java] }
+    private val saveLog = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val snapshot = pendingExport.text
+        pendingExport.text = null
+        if (uri != null) lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                if (snapshot == null) false else try {
+                    contentResolver.openOutputStream(uri, "wt")?.use {
+                        it.write(snapshot.toByteArray(Charsets.UTF_8))
+                    } != null
+                } catch (_: IOException) { false } catch (_: SecurityException) { false }
+            }
+            Toast.makeText(this@MainActivity, if (ok) R.string.log_saved else R.string.log_save_failed, Toast.LENGTH_LONG).show()
+        }
+    }
+
     private val isStartup = MutableStateFlow(false)
-    private val logText = MutableStateFlow("")
     private val gostConfigList = MutableStateFlow<List<GostConfig>>(emptyList())
-    private val runningConfigList = MutableStateFlow<List<GostConfig>>(emptyList())
 
     private lateinit var preferences: SharedPreferences
 
-    private lateinit var mService: ShellService
-    private var mBound: Boolean = false
+    private var boundService by mutableStateOf<ShellService?>(null)
+    private var bindingRegistered = false
 
-    /** Defines callbacks for service binding, passed to bindService()  */
     private val connection = object : ServiceConnection {
-
-        override fun onServiceConnected(className: ComponentName, service: IBinder) {
-            // We've bound to LocalService, cast the IBinder and get LocalService instance
-            val binder = service as ShellService.LocalBinder
-            mService = binder.getService()
-            mBound = true
-
-            mService.lifecycleScope.launch {
-                mService.processThreads.collect { processThreads ->
-                    runningConfigList.value = processThreads.keys.toList()
-                }
-            }
-            mService.lifecycleScope.launch {
-                mService.logText.collect {
-                    logText.value = it
-                }
-            }
+        override fun onServiceConnected(className: ComponentName, binder: IBinder) {
+            boundService = (binder as ShellService.LocalBinder).getService()
         }
-
-        override fun onServiceDisconnected(arg0: ComponentName) {
-            mBound = false
-        }
+        override fun onServiceDisconnected(className: ComponentName) { boundService = null }
     }
 
     private val configActivityLauncher =
@@ -127,37 +120,40 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             GostTheme {
+                var selected by rememberSaveable { mutableStateOf<String?>(null) }
+                val name = selected
+                val service = boundService
+                BackHandler(enabled = name != null) { selected = null }
                 Scaffold(topBar = {
-                    TopAppBar(title = {
-                        Text("${getString(R.string.gost_for_android)} - ${BuildConfig.VERSION_NAME}/${BuildConfig.GostVersion}")
-                    })
-                }) { contentPadding ->
-                    // Screen content
-                    Box(
-                        modifier = Modifier
-                            .padding(contentPadding)
-                            .verticalScroll(rememberScrollState())
-                            .scrollable(orientation = Orientation.Vertical,
-                                state = rememberScrollableState { delta -> 0f })
-                    ) {
-                        MainContent()
+                    TopAppBar(title = { Text(if (name == null) "${getString(R.string.gost_for_android)} - ${BuildConfig.VERSION_NAME}/${BuildConfig.GostVersion}" else name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        navigationIcon = {
+                            if (name != null) TextButton(onClick = { selected = null }) {
+                                Text(stringResource(R.string.log_back))
+                            }
+                        })
+                }) { padding ->
+                    if (name == null) {
+                        Box(Modifier.padding(padding).verticalScroll(rememberScrollState())) {
+                            MainContent(service) { selected = it }
+                        }
+                    } else {
+                        key(name, service) {
+                            ConfigLogScreen(name, service?.configLogs, Modifier.padding(padding)) { snapshot ->
+                                pendingExport.text = snapshot
+                                saveLog.launch("$name.log.txt")
+                            }
+                        }
                     }
                 }
             }
         }
-
-        if (!mBound) {
-            val intent = Intent(this, ShellService::class.java)
-            bindService(intent, connection, BIND_AUTO_CREATE)
-        }
+        bindingRegistered = bindService(Intent(this, ShellService::class.java), connection, BIND_AUTO_CREATE)
     }
 
-    @Preview(showBackground = true)
     @Composable
-    fun MainContent() {
+    private fun MainContent(service: ShellService?, openLogs: (String) -> Unit) {
         val gostConfigList by gostConfigList.collectAsStateWithLifecycle(emptyList())
-        val clipboardManager = LocalClipboardManager.current
-        val logText by logText.collectAsStateWithLifecycle("")
+        val running = service?.processThreads?.collectAsStateWithLifecycle()?.value.orEmpty()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -173,7 +169,9 @@ class MainActivity : ComponentActivity() {
             if (gostConfigList.isNotEmpty()) {
                 Text("Gost", style = MaterialTheme.typography.titleLarge)
             }
-            gostConfigList.forEach { config -> GostConfigItem(config) }
+            gostConfigList.forEach { config ->
+                GostConfigItem(config, config in running, service != null) { openLogs(config.fileName) }
+            }
             HorizontalDivider(thickness = 2.dp, modifier = Modifier.padding(vertical = 16.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -201,46 +199,21 @@ class MainActivity : ComponentActivity() {
                     startActivity(Intent(this@MainActivity, AboutActivity::class.java))
                 }) { Text(stringResource(R.string.aboutButton)) }
             }
-            HorizontalDivider(thickness = 2.dp, modifier = Modifier.padding(vertical = 16.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Text(
-                    stringResource(R.string.gost_log), style = MaterialTheme.typography.titleLarge
-                )
-                Button(onClick = { mService.clearLog() }) { Text(stringResource(R.string.deleteButton)) }
-                Button(onClick = {
-                    clipboardManager.setText(AnnotatedString(logText))
-                    // Only show a toast for Android 12 and lower.
-                    if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) Toast.makeText(
-                        this@MainActivity, getString(R.string.copied), Toast.LENGTH_SHORT
-                    ).show()
-                }) { Text(stringResource(R.string.copy)) }
-            }
-            SelectionContainer {
-                Text(
-                    if (logText == "") stringResource(R.string.no_log) else logText,
-                    style = MaterialTheme.typography.bodyMedium.merge(fontFamily = FontFamily.Monospace),
-                    modifier = Modifier.padding(vertical = 12.dp)
-                )
-            }
         }
     }
 
     @Composable
-    fun GostConfigItem(config: GostConfig) {
-        val runningConfigList by runningConfigList.collectAsStateWithLifecycle(emptyList())
-        val isRunning = runningConfigList.contains(config)
-        Row(
-            verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(config.fileName)
-            Spacer(Modifier.weight(1f))
+    private fun GostConfigItem(config: GostConfig, isRunning: Boolean, connected: Boolean, openLogs: () -> Unit) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            TextButton(onClick = openLogs, modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(config.fileName, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(stringResource(R.string.config_log), style = MaterialTheme.typography.labelSmall)
+                }
+            }
             IconButton(
                 onClick = { startConfigActivity(config) },
-                enabled = !isRunning,
-                modifier = Modifier.size(24.dp)
+                enabled = connected && !isRunning
             ) {
                 Icon(
                     painter = painterResource(id = R.drawable.ic_pencil_24dp),
@@ -249,14 +222,14 @@ class MainActivity : ComponentActivity() {
             }
             IconButton(
                 onClick = { deleteConfig(config) },
-                enabled = !isRunning,
+                enabled = connected && !isRunning,
             ) {
                 Icon(
                     painter = painterResource(id = R.drawable.ic_baseline_delete_24),
                     contentDescription = "删除"
                 )
             }
-            Switch(checked = isRunning, onCheckedChange = {
+            Switch(enabled = connected, checked = isRunning, onCheckedChange = {
                 if (it) (startShell(config)) else (stopShell(config))
             })
         }
@@ -264,9 +237,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        if (mBound) {
+        if (bindingRegistered) {
             unbindService(connection)
-            mBound = false
+            bindingRegistered = false
+            boundService = null
         }
     }
 
@@ -280,8 +254,8 @@ class MainActivity : ComponentActivity() {
 
     private fun deleteConfig(config: GostConfig) {
         val file = config.getFile(this)
-        if (file.exists()) {
-            file.delete()
+        if (file.name == config.fileName && file.name.endsWith(".launch") && file.isFile) {
+            if (file.delete()) boundService?.configLogs?.clear(config.fileName)
         }
         updateConfigList()
     }
@@ -360,9 +334,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateConfigList() {
-        gostConfigList.value = (Commons.getDir(this).list()?.toList() ?: listOf()).map {
-            GostConfig(it)
-        }
+        val previous = gostConfigList.value
+        gostConfigList.value = Commons.getDir(this).listFiles().orEmpty()
+            .filter { it.isFile && it.name.endsWith(".launch") }
+            .sortedBy { it.name }
+            .map { GostConfig(it.name) }
+        (previous - gostConfigList.value.toSet()).forEach { boundService?.configLogs?.clear(it.fileName) }
         // 检查自启动列表中是否含有已经删除的配置
         val autoStartList =
             preferences.getStringSet(PreferencesKey.AUTO_START_GOST_LIST, emptySet())?.filter {

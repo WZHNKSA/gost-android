@@ -1,4 +1,6 @@
 # gost-Android
+
+本地二次开发版：见 [按配置查看日志、编译、迁移与验证说明](DEVELOPMENT-ZH.md)。
 A gost client for Android  
 一个Android的gost客户端
 

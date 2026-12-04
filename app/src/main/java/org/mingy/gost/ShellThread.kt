@@ -8,9 +8,11 @@ class ShellThread(
     val command: List<String>,
     val dir: File,
     val envp: Map<String, String> = emptyMap(),
+    val onFinished: (ShellThread) -> Unit = {},
     val outputCallback: (text: String) -> Unit
 ) : Thread() {
-    private lateinit var process: Process
+    @Volatile private var process: Process? = null
+    @Volatile private var stopRequested = false
 
     override fun run() {
         try {
@@ -21,15 +23,16 @@ class ShellThread(
             }
             processBuilder.redirectErrorStream(true) // 合并错误流
 
-            process = processBuilder.start()
+            if (stopRequested) return
+            val child = processBuilder.start()
+            process = child
+            // A stop during start() could not see the child. Finally will destroy it.
+            if (stopRequested) return
 
             // 处理输出流
-            process.inputStream.bufferedReader().use { reader ->
+            child.inputStream.reader(Charsets.UTF_8).use { reader ->
                 try {
-                    var line: String? = null
-                    while (!isInterrupted && reader.readLine().also { line = it } != null) {
-                        line?.let { outputCallback(it) }
-                    }
+                    BoundedLines.drain(reader, outputCallback)
                 } catch (e: InterruptedIOException) {
                     // 线程被中断
                     outputCallback("Thread interrupted: ${e.message}")
@@ -37,23 +40,29 @@ class ShellThread(
             }
 
             // 等待进程结束并读取退出码
-            val exitCode = process.waitFor()
+            val exitCode = child.waitFor()
             outputCallback("Process exited with code: $exitCode")
 
         } catch (e: Exception) {
             e.printStackTrace()
             outputCallback("Error: ${e.javaClass.simpleName} - ${e.message}")
         } finally {
-            stopProcess()
+            try {
+                stopProcess()
+            } finally {
+                onFinished(this)
+            }
         }
     }
 
     fun stopProcess() {
+        stopRequested = true
+        val child = process ?: return
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                process.destroyForcibly()
+                child.destroyForcibly()
             } else {
-                process.destroy()
+                child.destroy()
             }
         } catch (e: Exception) {
             e.printStackTrace()

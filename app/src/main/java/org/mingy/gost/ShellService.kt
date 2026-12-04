@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Binder
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.IBinder
 import android.util.Log
 import android.widget.Toast
@@ -13,7 +15,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.LifecycleService
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
@@ -25,12 +26,8 @@ class ShellService : LifecycleService() {
     private val _processThreads = MutableStateFlow(mutableMapOf<GostConfig, ShellThread>())
     val processThreads = _processThreads.asStateFlow()
 
-    private val _logText = MutableStateFlow("")
-    val logText: StateFlow<String> = _logText
-
-    fun clearLog() {
-        _logText.value = ""
-    }
+    val configLogs = ConfigLogs()
+    private val main = Handler(Looper.getMainLooper())
 
     // Binder given to clients
     private val binder = LocalBinder()
@@ -90,23 +87,14 @@ class ShellService : LifecycleService() {
                 Toast.makeText(this, getString(R.string.service_start_toast), Toast.LENGTH_SHORT)
                     .show()
                 startForeground(1, showNotification())
+                if (_processThreads.value.isEmpty()) stopSelf()
             }
 
             ShellServiceAction.STOP -> {
                 for (config in gostConfig) {
                     stopGost(config)
                 }
-                startForeground(1, showNotification())
-                if (_processThreads.value.isEmpty()) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                    } else {
-                        @Suppress("DEPRECATION") stopForeground(true)
-                    }
-                    stopSelf()
-                    Toast.makeText(this, getString(R.string.service_stop_toast), Toast.LENGTH_SHORT)
-                        .show()
-                }
+                if (_processThreads.value.isEmpty()) stopSelf()
             }
         }
         return START_STICKY
@@ -116,7 +104,8 @@ class ShellService : LifecycleService() {
         Log.d("gost", "Start config is $config")
         val dir = Commons.getDir(this)
         val file = config.getFile(this)
-        if (!file.exists()) {
+        if (config.fileName != file.name || !file.name.endsWith(".launch") || !file.isFile || file.length() > 64 * 1024) {
+            configLogs.append(config.fileName, "Invalid launch file (expected .launch, at most 64 KiB)")
             Log.w("gost", "File is not exist, service won't start.")
             Toast.makeText(this, "File is not exist, service won't start.", Toast.LENGTH_SHORT).show()
             return
@@ -129,46 +118,56 @@ class ShellService : LifecycleService() {
         val ainfo = packageManager.getApplicationInfo(
             packageName, PackageManager.GET_SHARED_LIBRARY_FILES
         )
-        val launch = file.readText(Charset.forName("UTF-8"))
+        val launch = try { file.readText(Charset.forName("UTF-8")) } catch (e: java.io.IOException) {
+            configLogs.append(config.fileName, "Cannot read launch file: ${e.javaClass.simpleName}")
+            return
+        }
         val commandList =
             (listOf("${ainfo.nativeLibraryDir}/${BuildConfig.GostFileName}") + launch.trim().split("\\s+|\\r?\\n+".toRegex()).filter {
                 !it.isEmpty()
             }).toList()
-        Log.d("gost", "${dir}\n${commandList}")
+        // Launch arguments can contain passwords. Never print the command to logcat.
         try {
-            val thread = runCommand(commandList, dir)
+            val thread = ShellThread(commandList, dir, onFinished = { finished ->
+                main.post { processFinished(config, finished) }
+            }) { line ->
+                configLogs.append(config.fileName, line)
+            }
             _processThreads.update { it.toMutableMap().apply { put(config, thread) } }
+            thread.start()
         } catch (e: Exception) {
-            Log.e("gost", e.stackTraceToString())
+            _processThreads.update { it.toMutableMap().apply { remove(config) } }
+            configLogs.append(config.fileName, "Cannot start: ${e.javaClass.simpleName}")
             Toast.makeText(this, e.message, Toast.LENGTH_LONG).show()
-            stopSelf()
         }
     }
 
     private fun stopGost(config: GostConfig) {
-        val thread = _processThreads.value.get(config)
-//        thread?.interrupt()
-        thread?.stopProcess()
-        _processThreads.update {
-            it.toMutableMap().apply { remove(config) }
-        }
+        // Keep the switch active until exit: a quick restart cannot overlap the old process.
+        _processThreads.value[config]?.stopProcess()
+    }
+
+    private fun processFinished(config: GostConfig, thread: ShellThread) {
+        if (_processThreads.value[config] !== thread) return
+        _processThreads.update { it.toMutableMap().apply { remove(config) } }
+        if (_processThreads.value.isEmpty()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
+            else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+            stopSelf()
+        } else startForeground(1, showNotification())
     }
 
     override fun onDestroy() {
         super.onDestroy()
         if (!_processThreads.value.isEmpty()) {
             _processThreads.value.forEach {
-//                it.value.interrupt()
                 it.value.stopProcess()
             }
-            _processThreads.update { it.clear();it }
+            _processThreads.value = mutableMapOf()
         }
-    }
-
-    private fun runCommand(command: List<String>, dir: File): ShellThread {
-        val process_thread = ShellThread(command, dir) { _logText.value += it + "\n" }
-        process_thread.start()
-        return process_thread;
     }
 
     private fun showNotification(): Notification {

@@ -22,4 +22,17 @@
     <string name="rename">重命名</string>
     <string name="confirm">确认</string>
     <string name="dismiss">取消</string>
+    <string name="log_back">返回</string>
+    <string name="config_log">查看日志</string>
+    <string name="log_hint">仅显示控制台输出，最新在上。可暂停阅读；写入文件的 GOST 日志不在此处。</string>
+    <string name="log_resume">继续</string>
+    <string name="log_pause">暂停</string>
+    <string name="log_export">导出</string>
+    <string name="log_saved">已保存日志快照</string>
+    <string name="log_save_failed">未能保存快照，请重新导出。</string>
+    <string name="console_source">控制台</string>
+    <string name="file_source">日志文件</string>
+    <string name="log_file_hint">只读当前 JSON 配置指定的日志文件，取末尾 64 KiB；点刷新才重新读取。</string>
+    <string name="log_refresh">刷新</string>
+    <string name="log_file_failed">无法读取日志文件。</string>
 </resources>
